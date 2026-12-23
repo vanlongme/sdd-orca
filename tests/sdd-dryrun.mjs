@@ -281,6 +281,36 @@ const done = () => ({ status: 'DONE', commits: 1, tests: 'ok' })
   })
   check('claude implementer by default', r.out.completed === 2 && !r.calls.some(x => x.label.startsWith('devin:') || x.prompt.includes('sdd-devin')), r)
 }
+// 17. closing checks run after the last task and before the final review; a failing one joins the fix wave
+{
+  const mock = closing => l => {
+    if (l === 'preflight') return pre([[1, 'integrate', true], [2, 'integrate']], { branch: 'p', branchCreated: true, closing: ['## Final Verification'] })
+    if (l === 'closing-checks') return closing
+    if (l.startsWith('impl:') || l === 'final-fix') return done()
+    if (l.startsWith('review:')) return clean
+    if (l === 'final-review') return { ready: true, issues: [], declined: [] }
+    if (l === 'final-rereview') return { verdicts: [{ finding: 'c', addressed: true }], newBreakage: [], outOfScope: [] }
+    if (l === 'final-adjudicate') return { decisions: [{ finding: 'c', decision: 'carry', ruling: 'human decides' }], stop: false }
+    return { appended: true }
+  }
+  const at = (r, l) => r.calls.findIndex(c => c.label === l)
+  const ok = await run({ plan: 'p.md' }, mock({ status: 'DONE', commits: 0, tests: 'ok' }))
+  check('closing checks pass', at(ok, 'closing-checks') > at(ok, 'review:2') && at(ok, 'closing-checks') < at(ok, 'final-review') && ok.calls[at(ok, 'closing-checks')].prompt.includes('## Final Verification') && at(ok, 'final-fix') < 0 && ok.out.final.ready && ok.out.closing.status === 'DONE' && ok.out.branch === 'p' && ok.out.branchCreated && !ok.badPhase.length, ok)
+  const bad = await run({ plan: 'p.md' }, mock({ status: 'BLOCKED', commits: 0, tests: '', question: 'make lint: 2 errors' }))
+  check('failing closing check enters the fix wave', bad.calls[at(bad, 'final-fix')]?.prompt.includes('make lint: 2 errors') && bad.out.final.ready, bad)
+  const dead = await run({ plan: 'p.md', fixFinal: false }, mock(null))
+  check('missing closing result blocks ready', dead.out.final.ready === false && dead.out.final.residual.some(x => x.includes('closing checks')), dead)
+  const part = await run({ plan: 'p.md', only: [2] }, l => l === 'preflight' ? pre([[1, 'integrate'], [2, 'integrate']], { closing: ['## Final Verification'] }) : mock(null)(l))
+  check('no closing checks while tasks are pending', part.out.completed === 1 && at(part, 'closing-checks') < 0, part)
+}
+// 18. preflight leaves main/master unless allowMain is exactly true
+{
+  const p0 = async args => (await run({ plan: 'docs/plans/2026-10-13-calc.md', ...args }, () => null)).calls[0].prompt
+  const guarded = await p0({}), str = await p0({ allowMain: 'false' }), open = await p0({ allowMain: true })
+  const good = [guarded, str].every(p => p.includes('git switch -c 2026-10-13-calc')) && !open.includes('git switch')
+  if (!good) failures++
+  console.log(`${good ? 'PASS' : 'FAIL'} branch guard in preflight`)
+}
 // 13. input guards
 {
   const r = await run(undefined, () => null)

@@ -33,4 +33,4 @@ Without the Workflow tool (inside a subagent, or with workflows disabled)
 the skill falls back to its manual loop. In that case the advice above
 the fork still applies: dispatch ONE orchestrator subagent on a mid-tier
 model for the whole plan. Its final message must carry the "Rulings I
-made" list verbatim.
+made" and "Deferred minors" lists verbatim.
