@@ -1,13 +1,13 @@
 export const meta = {
   name: 'sdd-run',
   description: 'Execute an implementation plan with the SDD v6 loop inside a workflow: preflight + per-task briefs, tiered implementers (or Devin), spec + quality review, fix/escalate, adjudication, whole-branch review, one verification; the session receives only a summary and the rulings',
-  whenToUse: 'Called by the sdd-orca:subagent-driven-development skill. args: {plan: "<plan .md>", base?: "main", cwd?: "<worktree path>", spec?: "<spec .md>", verify?: "make check", implementer?: "claude"|"devin", implModel?: "auto"|"haiku"|"sonnet"|"opus", only?: [2, 3], from?: 3, maxFixRounds?: 3, fixFinal?: true, sddDir?: "<skill dir>"}. Tasks run sequentially on the current branch, each committed, never pushed.',
+  whenToUse: 'Called by the sdd-orca:subagent-driven-development skill. args: {plan: "<plan .md>", base?: "main", cwd?: "<worktree path>", spec?: "<spec .md>", verify?: "make check", implementer?: "claude"|"devin", implModel?: "auto"|"haiku"|"sonnet"|"opus", allowMain?: false, only?: [2, 3], from?: 3, maxFixRounds?: 3, fixFinal?: true, sddDir?: "<skill dir>"}. Tasks run sequentially on the current branch (a new one when started on main/master), each committed, never pushed.',
   phases: [
     { title: 'Preflight', detail: 'workspace + ledger, task list + tiers, conflict scan, per-task briefs (opus, medium)' },
     { title: 'Implement', detail: 'tiered implementer (haiku / sonnet / opus at high effort for design tasks) or Devin CLI; escalations and the last fix round go one tier up' },
     { title: 'Review', detail: 'task review for spec + quality (sonnet; opus at xhigh effort for design tasks), scoped re-reviews' },
     { title: 'Adjudicate', detail: 'resolve NEEDS_CONTEXT/BLOCKED and findings still open at the cap (opus)' },
-    { title: 'Final', detail: 'whole-branch review (opus, high) + one fix wave + one re-review' },
+    { title: 'Final', detail: 'closing checks the plan names after its last task, whole-branch review (opus, high) + one fix wave + one re-review' },
     { title: 'Verify', detail: 'run the verify command exactly once' },
   ],
 }
@@ -41,6 +41,8 @@ const CWD = A.cwd ? safe(A.cwd, 'cwd') : null
 const SDD_DIR = A.sddDir ? safe(A.sddDir, 'sddDir') : null
 // Devin implements transcribe/integrate tasks; design tasks and the escalated last fix round stay on Claude.
 const DEVIN = A.implementer === 'devin'
+// Agents commit on whatever branch is checked out, so main/master needs the user's explicit word.
+const ALLOW_MAIN = A.allowMain === true
 
 // Commit ranges are named by private refs the script chooses, never by SHAs an agent copied:
 // a live run showed a model reproducing the first 7 hex digits of a SHA and inventing the rest.
@@ -61,11 +63,14 @@ const TIER_EFFORT = { transcribe: 'medium', integrate: 'medium', design: 'high' 
 const UP = { haiku: 'sonnet', sonnet: 'opus', opus: 'opus' }
 
 const PREFLIGHT = {
-  type: 'object', required: ['sddDir', 'workspace', 'ledger', 'constraints', 'specFound', 'tasks', 'rulings'],
+  type: 'object', required: ['sddDir', 'workspace', 'ledger', 'constraints', 'specFound', 'tasks', 'rulings', 'branch', 'closing'],
   properties: {
     sddDir: { type: 'string' }, workspace: { type: 'string' }, ledger: { type: 'string' },
     constraints: { type: 'string', description: 'path of the constraints file you wrote' },
     specFound: { type: 'boolean' },
+    branch: { type: 'string', description: 'output of git branch --show-current when you finish' },
+    branchCreated: { type: 'boolean', description: 'true if you created that branch in step 0' },
+    closing: { type: 'array', items: { type: 'string' }, description: 'plan-level headings after the last task whose sections name checks to run; empty when there are none' },
     tasks: {
       type: 'array',
       items: {
@@ -161,14 +166,15 @@ const committed = r => r && ['DONE', 'DONE_WITH_CONCERNS'].includes(r.status) &&
 phase('Preflight')
 const pre = await ask(
   `You are the preflight step. Plan: ${PLAN}.${SPEC ? ` Spec: ${SPEC}.` : ''}
-1. sddDir: ${SDD_DIR ? `${SDD_DIR} (given; verify it contains scripts/task-brief)` : 'the newest installed `~/.claude/plugins/cache/*/sdd-orca/*/skills/subagent-driven-development`, else the newest `~/.claude/plugins/cache/*/superpowers/*/skills/subagent-driven-development` (sort by version, take the last), as an absolute path'}.
+${ALLOW_MAIN ? '' : `0. Run \`git branch --show-current\`. If it prints main or master, run \`git switch -c ${SLUG}\` before anything else (if that branch already exists, \`git switch ${SLUG}\`), and report branchCreated.\n`}1. sddDir: ${SDD_DIR ? `${SDD_DIR} (given; verify it contains scripts/task-brief)` : 'the newest installed `~/.claude/plugins/cache/*/sdd-orca/*/skills/subagent-driven-development`, else the newest `~/.claude/plugins/cache/*/superpowers/*/skills/subagent-driven-development` (sort by version, take the last), as an absolute path'}.
 2. Run \`bash <sddDir>/scripts/sdd-workspace ${PLAN}\`; the printed directory is the workspace and \`<workspace>/progress.md\` is the ledger.
 3. If the ledger exists and its first line names this plan, every task with a \`Task <N>: complete\` line is done. Otherwise create it with the first line \`# SDD ledger — plan: ${PLAN}\`.
-4. Read the plan once, and the spec if one is given or the plan names one; the spec is the binding authority. List every \`Task <N>\` heading in order with its title and a tier: transcribe = the plan text contains the complete code to write; integrate = multi-file coordination or prose-only instructions; design = needs design judgment or broad codebase understanding.
+4. Read the plan once, and the spec if one is given or the plan names one; the spec is the binding authority. List every \`Task <N>\` heading in order with its title and a tier: transcribe = the plan leaves nothing to decide in a change to one or two files, because it gives the complete code or the exact signatures, values and test assertions; integrate = multi-file coordination or prose-only instructions; design = needs design judgment or broad codebase understanding.
 5. Write the binding requirements (exact values, formats and stated relationships between components, copied verbatim from the plan's Global Constraints section or the spec) to \`<workspace>/constraints.md\`, or "No global constraints stated." if there are none.
 6. On a freshly created ledger only, run the conflict scan and append it to the ledger as a table: one row for every pair of tasks that share a file or an interface (the two tasks, what one produces against what the other consumes, what you found) and one row per task (whether its own text agrees with itself: the tests it specifies against the code it specifies, the files it creates against the files it later touches). Rule on every conflict the scan surfaces, the spec being binding and the plan its argument, and append each ruling as \`Task <N>: Ruling: <what you decided> — <why> — <what it costs if wrong>\` (omit the task prefix for plan-wide rulings). With no reachable spec, append a note that rulings are provisional.
 7. For every task that is not done, run \`bash <sddDir>/scripts/task-brief ${PLAN} <N>\` and report the printed path as its brief.
 8. Run \`git update-ref ${REFS}/base HEAD\` (a private bookkeeping ref).
+9. closing: list every plan-level heading after the last task whose section names checks to run (commands, \`Expected:\` lines). No task brief contains those sections. Leave out the author's notes about writing or handing off the plan, such as self-review and execution handoff.
 Do not edit tracked files or commit.`,
   { label: 'preflight', phase: 'Preflight', model: 'opus', effort: 'medium', schema: PREFLIGHT })
 if (!pre || !pre.tasks.length) return { started: false, reason: pre ? 'no-tasks' : 'preflight returned nothing', plan: PLAN }
@@ -366,7 +372,23 @@ Return a verdict per finding in the order given, new breakage in the fix diff wi
   if (stopped) break
 }
 
-// 5. Final whole-branch review, ONE fix wave, one scoped re-review, adjudicate residuals.
+// 5. The plan's closing sections are in no task brief: run their checks before the final review, which then covers any fix.
+let closing = null
+const closingOpen = []
+const allTasksDone = !stopped && pre.tasks.every(t => t.done || results.some(r => r.n === t.n && r.status === 'complete'))
+if (allTasksDone && pre.closing && pre.closing.length) {
+  closing = await ask(
+    `Every task of ${PLAN} is complete. Run the plan's closing checks: read these sections of the plan and run every check they name, comparing the output with each \`Expected:\` line:
+${pre.closing.map(c => `- ${c}`).join('\n')}
+When a check fails, fix the cause (constraints in ${CONSTRAINTS}), re-run it and commit. Write each command with its result to ${WS}/closing-report.md. Return DONE when every check passes, or BLOCKED with the failing check and its output as the question. Report how many commits you created (0 when nothing needed a fix).
+${RULES}`,
+    { label: 'closing-checks', phase: 'Final', model: 'sonnet', effort: 'medium', schema: IMPL })
+  if (!closing || !['DONE', 'DONE_WITH_CONCERNS'].includes(closing.status)) {
+    closingOpen.push({ severity: 'important', where: '(closing checks)', problem: closing ? closing.question || closing.concerns || closing.status : 'the plan\'s closing checks returned no result' })
+  }
+}
+
+// 6. Final whole-branch review, ONE fix wave, one scoped re-review, adjudicate residuals.
 let final = null
 let finalFix = null
 let residual = []
@@ -378,7 +400,7 @@ if (!stopped) {
 - BASE_SHA: the output of \`git merge-base ${BASE} ${REFS}/final\`  HEAD_SHA: ${REFS}/final
 Instead of re-deriving the diff, run \`bash ${SDD}/scripts/review-package ${PLAN} "$(git merge-base ${BASE} ${REFS}/final)" ${REFS}/final\` and read the path it prints. Also read the \`minor (deferred)\` and \`parked\` lines in ${LEDGER} and report as important any that must be fixed before merge. Return ready, issues with severity and file:line, and the behaviours you declined to judge.`,
     { label: 'final-review', phase: 'Final', model: 'opus', effort: 'high', schema: FINAL })
-  const finalOpen = final ? blocking(final.issues) : []
+  const finalOpen = final ? [...closingOpen, ...blocking(final.issues)] : []
   if (final && finalOpen.length && A.fixFinal !== false) {
     const fixed = await ask(
       `Fix these whole-branch review findings on the current branch (plan ${PLAN}; constraints in ${CONSTRAINTS}) as one fix wave. Re-run the tests covering what you change, append a short fix report to ${WS}/final-fix-report.md (writing it is required; it is review evidence in a git-ignored workspace), commit, and report how many commits you created.\n${listIssues(finalOpen)}\n${RULES}`,
@@ -414,7 +436,7 @@ Return a verdict per finding in the order given, new breakage in the fix diff wi
   }
 }
 
-// 6. Verify exactly once, only when the branch got through the final review.
+// 7. Verify exactly once, only when the branch got through the final review.
 let verify = null
 if (VERIFY && final && !stopped) {
   verify = await ask(
@@ -425,10 +447,10 @@ if (VERIFY && final && !stopped) {
 }
 
 return {
-  plan: PLAN, ledger: LEDGER, workspace: WS, refs: REFS, ledgerPending,
+  plan: PLAN, branch: pre.branch, branchCreated: Boolean(pre.branchCreated), ledger: LEDGER, workspace: WS, refs: REFS, ledgerPending,
   completed: results.filter(r => r.status === 'complete').length, pending: tasks.length,
   stopped, results,
   // Ready when nothing blocking is left: either the reviewer said so, or the single fix wave closed every finding.
   final: final ? { ready: !residual.length && (final.ready || Boolean(finalFix && !finalFix.failed)), issues: final.issues.length, residual: residual.map(i => `${i.where}: ${i.problem}`), declined: final.declined } : null,
-  finalFix, verify, deferredMinors: deferred.length, rulings,
+  closing, finalFix, verify, deferredMinors: deferred.length, rulings,
 }
