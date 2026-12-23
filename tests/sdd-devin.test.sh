@@ -74,7 +74,7 @@ check "wait extracts the STATUS line without markdown" contains "$res" $'\nSTATU
 check "devin ran at the repository root" test "$(cat "$FAKE_ARGS.cwd")" = "$repo"
 args=$(cat "$FAKE_ARGS")
 check "headless prompt-file mode" contains "$args" $'-p\n--prompt-file\n'"$job/prompt.md"
-check "default model swe-2-high" contains "$args" $'--model\nswe-2-high'
+check "default model swe-2-1-high" contains "$args" $'--model\nswe-2-1-high'
 check "default permission mode dangerous" contains "$args" $'--permission-mode\ndangerous'
 check "workspace trust not required" contains "$args" $'--respect-workspace-trust\nfalse'
 check "no sandbox by default" test "$(grep -c -- --sandbox "$FAKE_ARGS")" = 0
@@ -89,13 +89,13 @@ check "the commit landed" test "$(git -C "$repo" log -1 --format=%s)" = "Task 1:
 
 echo "fix round with context and options"
 echo "use port 8080" > "$ws/ctx.md"
-out=$(cd "$repo" && SDD_DEVIN_MODEL=swe-2-low SDD_DEVIN_SANDBOX=1 FAKE_MODE=concerns "$SD" start "${base[@]}" --context "$ws/ctx.md" --findings "$ws/findings.md")
+out=$(cd "$repo" && SDD_DEVIN_MODEL=swe-2-1-low SDD_DEVIN_SANDBOX=1 FAKE_MODE=concerns "$SD" start "${base[@]}" --context "$ws/ctx.md" --findings "$ws/findings.md")
 job=$(job_of "$out")
 check "a second job gets the next number" test "$job" = "$ws/devin-task-1-2"
 res=$("$SD" wait "$job" 30)
 check "DONE_WITH_CONCERNS is passed through" contains "$res" "STATUS: DONE_WITH_CONCERNS flaky test"
 args=$(cat "$FAKE_ARGS")
-check "model override" contains "$args" $'--model\nswe-2-low'
+check "model override" contains "$args" $'--model\nswe-2-1-low'
 check "sandbox flag when enabled" contains "$args" "--sandbox"
 prompt=$(cat "$job/prompt.md")
 check "prompt scopes the fix to the findings" contains "$prompt" "Fix exactly the review findings in $ws/findings.md, and nothing else."
