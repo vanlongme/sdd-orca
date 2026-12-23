@@ -160,7 +160,9 @@ FAKE
 chmod +x "$tmp/bin/orca"
 export SDD_DEVIN_ORCA=auto SDD_DEVIN_IDLE_SECS=2
 devin_alive() { [ -f "$FAKE_ARGS.pid" ] && kill -0 "$(cat "$FAKE_ARGS.pid")" 2>/dev/null; }
-reset_orca() { rm -f "$FAKE_ORCA_DIR"/{calls,idle,nudged,renamed,down} "$FAKE_ARGS.pid"; }
+reset_orca() { rm -f "$FAKE_ORCA_DIR"/{calls,idle,nudged,renamed,down} "$FAKE_ARGS" "$FAKE_ARGS.pid"; }
+# The tab starts devin asynchronously: wait until it has recorded its argv.
+wait_devin() { local i; for i in $(seq 100); do [ -s "$FAKE_ARGS.pid" ] && return 0; sleep 0.1; done; return 1; }
 
 reset_orca
 out=$(cd "$repo" && FAKE_MODE=tui-done "$SD" start "${base[@]}")
@@ -168,6 +170,7 @@ job=$(job_of "$out")
 check "an unknown repo is registered in Orca first" grep -qxF "repo add --path $repo --json" "$FAKE_ORCA_DIR/calls"
 check "start reports the Orca tab to watch" contains "$out" "WATCH=orca terminal"
 check "the tab is created in the job's worktree" grep -q -- "terminal create --worktree path:$repo " "$FAKE_ORCA_DIR/calls"
+check "the tab starts devin" wait_devin
 check "devin runs interactively, not in print mode" bash -c '! grep -qx -- -p "$1"' _ "$FAKE_ARGS"
 check "the prompt names the status file" grep -qxF "Status file: $job/status" "$job/prompt.md"
 res=$("$SD" wait "$job" 30)
